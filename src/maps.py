@@ -50,7 +50,7 @@ from shapely.geometry import Point, box, shape  # noqa: E402
 warnings.filterwarnings("ignore")
 ROOT = Path(__file__).resolve().parents[1]
 STATES = ROOT / "data" / "basemap" / "conus_states.gpkg"
-OUT = ROOT / "outputs_arkansas"
+OUT = ROOT / "outputs"
 REV = OUT / "review"
 TITLE = "Prescribed burns"
 AC = 4046.86
@@ -72,9 +72,7 @@ METHODS = {  # key: (layer, short name, how it works)
                  "Both satellites in one time series (more clear looks). Each image is compared with land "
                  "far from the point, so seasonal change cancels out. No embeddings."),
     "best": ("rule_v2", "Best effort (Sentinel-2 + Landsat + embeddings)",
-             "As the combined method, plus TESSERA 128-D pre-fire embeddings for look-alike control "
-             "matching and stand-affinity growth, sub-pixel char unmixing, DEM shadow correction, "
-             "Landsat thermal warming, and USFS/FIA canopy scaling."),
+             "Canopy scar from Sentinel-2, Landsat, and embeddings. Pixels below a burn index of 0.10, open water, and already-bare ground are left out."),
     "snapped": ("rule_v2_snap", "Best effort snapped to control lines",
                 "Best effort snapped to roads, trails, streams (Overture Maps), ridgelines (30 m DEM), "
                 "and TESSERA vegetation-stand boundaries."),
@@ -555,12 +553,30 @@ def page_viirs(f, pts, note, ext):
     return fig
 
 
-def page_best(f, log, outs, sev, stats, conf, ext, key=None):
+def off_scar_viirs(f, vp, scar, search_m):
+    """VIIRS detections inside the search radius whose point is not on the canopy scar.
+
+    Detections tens of kilometres away are a different fire and are not marked.
+    """
+    if vp is None or len(vp) == 0:
+        return vp.iloc[0:0] if vp is not None else None
+    utm = utm_of(f)
+    pts = vp.to_crs(utm)
+    origin = gpd.GeoSeries([Point(f["lon"], f["lat"])], crs=4326).to_crs(utm).iloc[0]
+    pts = pts[pts.distance(origin) <= float(search_m) + 200]
+    if len(pts) and scar is not None and len(scar):
+        burned = scar.to_crs(utm).geometry.union_all()
+        pts = pts[pts.distance(burned) > 40]
+    return pts.to_crs(4326)
+
+
+def page_best(f, log, outs, sev, stats, conf, ext, key=None, vp=None):
     level, ratio, gap, flags = conf
     g = outs["best"]
     gs = outs.get("snapped")
     lines_file = OUT / "cache" / f"lines_{key}.geojson" if key else None
     clines = gpd.read_file(lines_file) if lines_file and lines_file.exists() else None
+    off = off_scar_viirs(f, vp, g if g is not None and len(g) else None, log.get("search_radius_m") or 1000)
 
     def draw(ax):
         if clines is not None and len(clines):
@@ -570,14 +586,20 @@ def page_best(f, log, outs, sev, stats, conf, ext, key=None):
         if gs is not None and len(gs):
             draw_outline(ax, gs, colour="#0072b2", halo="white", lw=1.4, ls="--")
         draw_outline(ax, g)
+        if off is not None and len(off):
+            off.plot(ax=ax, marker="^", color="#d62728", edgecolor="k", linewidths=0.4,
+                     markersize=36, zorder=6)
 
     handles = [mpatches.Patch(fc=c, ec="k", lw=0.4, label=f"{lab}: {stats['sev_acres'][lab]:.0f} ac")
                for _, lab, c in SEV]
-    handles += [Line2D([], [], color="k", lw=2, label="Mapped burn perimeter (best effort)")]
+    handles += [Line2D([], [], color="k", lw=2, label="Canopy scar (best effort)")]
     if gs is not None and len(gs):
         sa = float(gs.acres.sum())
         handles += [Line2D([], [], color="#0072b2", lw=1.5, ls="--",
                            label=f"Snapped to roads/trails/ridges ({sa:.1f} ac)")]
+    if off is not None and len(off):
+        handles += [Line2D([], [], marker="^", color="#d62728", markeredgecolor="k", linestyle="None",
+                           markersize=7, label=f"Active fire, no canopy scar ({len(off)})")]
     if clines is not None and len(clines):
         handles += [Line2D([], [], color="#555555", lw=0.8, ls=":", label="Roads / trails / streams (Overture)")]
     handles += STD_HANDLES
@@ -593,7 +615,14 @@ def page_best(f, log, outs, sev, stats, conf, ext, key=None):
     lines += [f"Images: {log.get('s2_looks')} Sentinel-2 + {log.get('landsat_looks')} Landsat",
               (f"First clear image after burn: {gap} day{'s' if gap != 1 else ''}" if gap is not None
                else "No clear image after burn"), f"Confidence: {level.upper()}"]
-    lines += [f"  - {x}" for x in flags] + ["", "How the outline is drawn:"] + wrap(METHODS["best"][2])
+    lines += [f"  - {x}" for x in flags]
+    if log.get("extended_assessment"):
+        lines += wrap(f"Next summer: {log['extended_assessment']}", 46)
+    if off is not None and len(off):
+        n = len(off)
+        word = "detection" if n == 1 else "detections"
+        lines += wrap(f"{n} VIIRS {word} in the search area sit outside the canopy scar.", 46)
+    lines += ["", "How the outline is drawn:"] + wrap(METHODS["best"][2], 46)
     fig, _ = page_road(f, 5, "best effort (adds embeddings)", ext, draw, handles,
                        "Burn severity (satellite index)", lines,
                        "Severity = green-up-corrected dNBR, Key & Benson (2006) classes, not calibrated to field "
@@ -657,7 +686,7 @@ def main(out=None, title=None):
                 page_before_after(f, log, ds, info, outs, ext, 2, "sentinel"),
                 page_combined(f, log, info, outs, ext),
                 page_viirs(f, vp, vnote, ext),
-                page_best(f, log, outs, sev, stats, conf, ext, key=key)]
+                page_best(f, log, outs, sev, stats, conf, ext, key=key, vp=vp)]
         with PdfPages(REV / f"{key}.pdf") as pdf:
             for name, fig in zip(PAGES, figs):
                 fig.savefig(REV / f"{key}_{name}.png", dpi=170)

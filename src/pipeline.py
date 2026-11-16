@@ -49,6 +49,10 @@ DATE_TOL_DAYS = 2          # slack on recorded dates
 POINT_RADIUS_M = 1000      # how far the true burn may be from the recorded point
 MIN_PATCH_PX = 5           # 0.2 ha (~0.5 ac)
 GROUP_GAP_PX = 3           # patches within 60 m are treated as one burn
+OUTLINE_DNBR = 0.10        # Key & Benson unburned/very-low; kept out of the drawn perimeter
+BARE_NDVI = 0.15           # pre-fire NDVI below this is bare soil, a mine, pavement, or open water
+WATER_OCCURRENCE = 20      # JRC Global Surface Water: percent of time a pixel is water
+POINT_ATTACH_M = 400       # a separate patch farther than this from the point is not this burn
 SCL_INVALID = [0, 1, 6, 8, 9, 10, 11]  # nodata, saturated, water, cloud med/high, cirrus, snow
 SCL_SHADOW = 3
 
@@ -340,25 +344,61 @@ def robust_z(da, mask=None):
     return (da - med) / (mad if mad > 0 else 1.0), float(med), float(mad)
 
 
-def clean(mask):
+def clean(mask, exclude=None):
     """Remove isolated noise specks (< MIN_PATCH_PX) and fill small gaps without erasing
-    1-2 pixel (20-40 m) canopy-gap detections before connected patches are measured."""
-    m = mask.astype(bool)
-    lab, n = ndi.label(m, structure= np.ones((3, 3), int))
+    1-2 pixel (20-40 m) canopy-gap detections before connected patches are measured.
+
+    `exclude` pixels (open water, bare ground) are never burned and are never filled
+    back in when a hole inside the outline is closed.
+    """
+    m = np.array(mask, dtype=bool, copy=True)
+    blocked = None if exclude is None else np.asarray(exclude, dtype=bool)
+    if blocked is not None:
+        m &= ~blocked
+    lab, n = ndi.label(m, structure=np.ones((3, 3), int))
     if n:
         sizes = ndi.sum(m, lab, range(1, n + 1))
         m = np.isin(lab, np.where(sizes >= MIN_PATCH_PX)[0] + 1)
     m = ndi.binary_closing(m, iterations=1)
+    if blocked is not None:
+        m &= ~blocked
     holes = ndi.binary_fill_holes(m) & ~m
+    if blocked is not None:
+        holes &= ~blocked
     lab, n = ndi.label(holes)
     if n:
         sizes = ndi.sum(holes, lab, range(1, n + 1))
         m = m | np.isin(lab, np.where(sizes <= 50)[0] + 1)  # fill holes <= 2 ha
+    if blocked is not None:
+        m &= ~blocked
     return m
 
 
+def season_windows(start, today=None):
+    """July–September windows for an extended assessment, or None if that summer is not over.
+
+    Pre-fire season: 1 Jul–30 Sep of the last year that ends before the fire.
+    Post-fire season: 1 Jul–30 Sep of the first year that starts after the fire.
+    An October burn uses the summer just before it and the summer one year later.
+    """
+    start = pd.Timestamp(start)
+    today = pd.Timestamp.now().normalize() if today is None else pd.Timestamp(today).normalize()
+    pre_year = start.year if pd.Timestamp(year=start.year, month=9, day=30) < start else start.year - 1
+    post_year = start.year + 1 if pd.Timestamp(year=start.year, month=7, day=1) <= start else start.year
+    post_end = pd.Timestamp(year=post_year, month=9, day=30)
+    if today <= post_end:
+        return None
+    return ((pd.Timestamp(year=pre_year, month=7, day=1), pd.Timestamp(year=pre_year, month=9, day=30)),
+            (pd.Timestamp(year=post_year, month=7, day=1), post_end))
+
+
+def above_outline(dnbr):
+    """Pixels at or above the unburned/very-low break. NaN does not pass."""
+    return np.nan_to_num(np.asarray(dnbr, dtype="float64"), nan=-1.0) >= OUTLINE_DNBR
+
+
 def seed_and_grow(z, dnbr, date_ok, viirs_mask=None, stand_aff=None, stand_edges=None, dchar=None,
-                  z_seed=1.5, z_grow=1.2, dnbr_min=0.08, max_grow_px=2):
+                  z_seed=1.5, z_grow=1.2, dnbr_min=0.08, max_grow_px=2, z_stand=0.75, dnbr_stand=0.05):
     """Two-stage hysteresis thresholding:
     1. Core burn seeds (z >= z_seed & date_ok & dnbr >= dnbr_min, or z >= z_grow inside a VIIRS
        active-fire footprint) grow up to max_grow_px (40 m) into adjacent date-matched pixels.
@@ -382,22 +422,38 @@ def seed_and_grow(z, dnbr, date_ok, viirs_mask=None, stand_aff=None, stand_edges
     grown = ndi.binary_propagation(seeds, mask=cand, structure=np.ones((3, 3), int))
     if stand_aff is not None:
         barrier = np.zeros_like(seeds, bool) if stand_edges is None else stand_edges.astype(bool)
-        same_stand = (stand_aff >= 0.72) & (~barrier) & (zv >= 0.75) & (dv >= 0.05) & (date_ok | (cv >= 0.015))
+        same_stand = (stand_aff >= 0.72) & (~barrier) & (zv >= z_stand) & (dv >= dnbr_stand) & (date_ok | (cv >= 0.015))
         grown |= ndi.binary_propagation(seeds, mask=same_stand | seeds, structure=np.ones((3, 3), int))
     return grown
 
 
 def point_guided(mask, pt_rc, radius_px):
-    """Keep burn patches connected (within GROUP_GAP_PX) to the area around the point."""
-    grouped = ndi.binary_dilation(mask, iterations=GROUP_GAP_PX)
+    """Keep burn patches that reach the recorded point.
+
+    A patch is kept when one of its pixels lies within POINT_ATTACH_M of the point
+    and inside the search radius. The whole patch is kept, so a scar that starts
+    beside the point and runs farther out is not clipped. A separate polygon farther
+    out — a pond, a mine, another stand — is dropped. A one-pixel gap does not split
+    a patch.
+    """
+    m = np.asarray(mask, dtype=bool)
+    if not m.any():
+        return np.zeros_like(m)
+    grouped = ndi.binary_dilation(m, iterations=1)
     lab, n = ndi.label(grouped)
     if n == 0:
-        return np.zeros_like(mask)
-    yy, xx = np.ogrid[:mask.shape[0], :mask.shape[1]]
-    near = (yy - pt_rc[0]) ** 2 + (xx - pt_rc[1]) ** 2 <= radius_px ** 2
-    keep = np.unique(lab[near & mask])
-    keep = keep[keep > 0]
-    return mask & np.isin(lab, keep)
+        return np.zeros_like(m)
+    yy, xx = np.ogrid[:m.shape[0], :m.shape[1]]
+    dist = np.hypot(yy - pt_rc[0], xx - pt_rc[1])
+    attach_px = min(radius_px, POINT_ATTACH_M / RES)
+    keep = []
+    for i in range(1, n + 1):
+        pix = m & (lab == i)
+        if pix.any() and dist[pix].min() <= attach_px:
+            keep.append(i)
+    if not keep:
+        return np.zeros_like(m)
+    return m & np.isin(lab, keep)
 
 
 def to_polygons(mask, transform, epsg, rule):

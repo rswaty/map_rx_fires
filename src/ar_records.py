@@ -5,7 +5,7 @@ recorded day, and "Acres Burned" is the reported size. No perimeters are used; t
 provider reviews the maps afterwards.
 
     python src/ar_records.py
-    python src/run_csv.py data/arkansas/burns.csv --out outputs_arkansas --title "TNC Arkansas prescribed burns"
+    python src/run_csv.py data/arkansas/burns.csv --out outputs --title "TNC Arkansas prescribed burns"
 """
 import re
 from pathlib import Path

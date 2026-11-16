@@ -318,8 +318,9 @@ def control_lines_and_snap(key, f, ds, log, epsg, bb_ll, transform, rules):
     cells, lines = unit_cells(lines_gdf, ridges, like, transform, epsg, emb_edges=emb_edges)
     log["candidate_units"] = int(cells.max())
     reported_px = f["reported_acres"] * 4046.86 / (RES * RES)
-    rules["v1_snap"] = snap(rules["v1"], cells, lines, reported_px)
-    rules["v2_snap"] = snap(rules["v2"], cells, lines, reported_px)
+    exclude = ds["exclude"].values.astype(bool) if "exclude" in ds else None
+    rules["v1_snap"] = snap(rules["v1"], cells, lines, reported_px, exclude)
+    rules["v2_snap"] = snap(rules["v2"], cells, lines, reported_px, exclude)
     return cells, lines
 
 
@@ -335,7 +336,7 @@ def unit_cells(lines_gdf, ridges, like, transform, epsg, emb_edges=None):
     return cells, lines
 
 
-def snap(base, cells, lines, reported_px):
+def snap(base, cells, lines, reported_px, exclude=None):
     if not base.any():
         return base.copy()
     n = np.bincount(cells.ravel())
@@ -347,6 +348,8 @@ def snap(base, cells, lines, reported_px):
     trim = usable & (frac < SNAP_TRIM_FRAC)
     out = fill[cells] | (base & ~trim[cells] & (cells > 0))
     out |= lines & ndi.binary_closing(out, iterations=2)
+    if exclude is not None:
+        out &= ~np.asarray(exclude, dtype=bool)
     return out
 
 
@@ -373,6 +376,106 @@ def viirs_seed_mask(key, f, like, transform, epsg):
         return None
     foot = [g.buffer(200) for g in pts.geometry]
     return features.rasterize([(g, 1) for g in foot], out_shape=like.shape, transform=transform, fill=0).astype(bool)
+
+
+def _on_grid(da, like):
+    """Seasonal composites are loaded on the same 20 m window; snap them onto `like` if the
+    coordinate rounding ever differs."""
+    if da.sizes.get("y") == like.sizes["y"] and da.sizes.get("x") == like.sizes["x"]:
+        return da.assign_coords(y=like.y, x=like.x)
+    return da.reindex(y=like.y, x=like.x, method="nearest")
+
+
+def season_median(ds, band, like):
+    da = _on_grid(ds[band], like)
+    with np.errstate(all="ignore"):
+        return np.nanmedian(da.values, axis=0).astype("float32")
+
+
+def stratum_delta(delta, lab, pool):
+    """Subtract the seasonal change of look-alike control pixels, one number per stratum."""
+    v = np.array(delta, dtype="float64").ravel()
+    m = pool.ravel() & np.isfinite(v)
+    if m.sum() < 200:
+        return np.asarray(delta, dtype="float32")
+    g = pd.DataFrame({"l": lab.ravel()[m], "v": v[m]}).groupby("l").v.agg(["median", "count"])
+    g = g[(g["count"] >= MIN_STRATUM_PX) & (g.index >= 0)]["median"]
+    exp = np.full(v.shape, np.median(v[m]))
+    has = np.isin(lab.ravel(), g.index.values)
+    exp[has] = g.reindex(lab.ravel()[has]).values
+    return (v - exp).reshape(delta.shape).astype("float32")
+
+
+def load_water_occurrence(cat, bb_ll, geobox):
+    """JRC Global Surface Water occurrence (percent of time water, 1984–2021). None if unavailable."""
+    try:
+        items = P.stac_search(cat, collections=["jrc-gsw"], bbox=bb_ll)
+        if len(items) == 0:
+            return None
+        da = P.retry(lambda: odc.stac.load(items, bands=["occurrence"], geobox=geobox,
+                                           resampling="average").occurrence.compute())
+        occ = da.max("time").values.astype("float32") if "time" in da.dims else da.values.astype("float32")
+        occ[(occ > 100) | (occ < 0)] = np.nan
+        return occ
+    except Exception as e:
+        print("water occurrence unavailable:", e.__class__.__name__, e, flush=True)
+        return None
+
+
+def surface_exclude(pre_ndvi, pre_mndwi, water_occ):
+    """Pixels that cannot be a burn: already bare (mine, pavement, dry pond) or persistent water.
+
+    Bare ground is the pre-fire NDVI itself, with no buffer, so a dormant grass pixel is not
+    eaten by a neighbour. Open water is buffered by one 20 m pixel to cover a pond edge the
+    occurrence grid splits across two pixels.
+    """
+    bare = np.isfinite(pre_ndvi) & (pre_ndvi < P.BARE_NDVI)
+    spectral = (np.isfinite(pre_mndwi) & (pre_mndwi > 0.15)
+                & (np.nan_to_num(pre_ndvi, nan=1.0) < 0.20))
+    mapped = np.zeros(pre_ndvi.shape, bool) if water_occ is None else (
+        np.isfinite(water_occ) & (water_occ >= P.WATER_OCCURRENCE))
+    water = ndi.binary_dilation(mapped | spectral, iterations=1)
+    return bare | water
+
+
+def extended_assessment(cat, f, epsg, bb_ll, like, start, pool, lab, exclude, near_pt, pt_rc,
+                        r_search, emb_unit, emb_edges, vmask, dist):
+    """Canopy change from the summer before the fire to the next summer.
+
+    Delayed crown death often is not visible in the 45 days after an autumn burn, and it is
+    visible as a loss of green the following July–September. The drop is measured against
+    look-alike unburned land in the same two seasons, then kept only inside the search
+    radius, off water and bare ground, and connected to the recorded point. Returns
+    (mask, dNBR, note). mask is None when the next summer is not over yet or imagery is short.
+    """
+    windows = P.season_windows(start)
+    if windows is None:
+        return None, None, "next July-September is still ahead"
+    (pre0, pre1), (post0, post1) = windows
+    note = f"{pre0:%b}–{pre1:%b %Y} vs {post0:%b}–{post1:%b %Y}"
+    print(f"  extended assessment {note}", flush=True)
+    try:
+        pre = P.load_s2(cat, f, epsg, bb_ll, pre0, pre1)
+        post = P.load_s2(cat, f, epsg, bb_ll, post0, post1)
+    except Exception as e:
+        return None, None, f"{note}; not used ({e.__class__.__name__}: {e})"
+    n_pre, n_post = int(pre.sizes["time"]), int(post.sizes["time"])
+    if n_pre < 3 or n_post < 3:
+        return None, None, f"{note}; not used ({n_pre} and {n_post} clear looks)"
+    pre_nbr, post_nbr = season_median(pre, "NBR", like), season_median(post, "NBR", like)
+    delta = stratum_delta(pre_nbr - post_nbr, lab, pool)
+    z = P.robust_z(xr.DataArray(delta, dims=("y", "x"), coords={"y": like.y, "x": like.x}), mask=pool)[0].values
+    # A year later the signal is missing green, not fresh char, so there is no char gate.
+    # The seasonal z-score against unburned look-alikes is what rejects a dry year.
+    dated = np.isfinite(delta)
+    aff = stand_affinity(emb_unit, dist, near_pt, core_seeds=(z >= 1.5) & dated & (delta >= P.OUTLINE_DNBR) & near_pt)
+    raw = P.seed_and_grow(z, delta, dated, viirs_mask=vmask, stand_aff=aff, stand_edges=emb_edges,
+                          dnbr_min=P.OUTLINE_DNBR, z_stand=1.0, dnbr_stand=P.OUTLINE_DNBR)
+    raw &= near_pt & ~exclude & P.above_outline(delta)
+    rule = P.point_guided(P.clean(raw, exclude=exclude), pt_rc, r_search / RES)
+    rule &= ~exclude & P.above_outline(delta)
+    ha = float(rule.sum() * RES * RES / 1e4)
+    return rule, delta, f"{note}; {n_pre}+{n_post} clear looks; {ha:.1f} ha"
 
 
 # ----------------------------------------------------------------------------- main
@@ -485,23 +588,55 @@ def run(key):
     cold_veto = np.isfinite(dt_thermal) & (dt_thermal < -2.5)  # cold shadow / snowmelt
     z2_comb = np.where(senescence_only | cold_veto, 0.0, np.nan_to_num(z2, nan=-9.0) + char_bonus + therm_bonus)
 
+    # ---- water and bare ground cannot be a burn, and cannot be filled in as a hole
+    pre_ndvi = P.edge_composite(s2.NDVI, tm, tm < start, from_end=True)[0].values
+    pre_green = P.edge_composite(s2.B03, tm, tm < start, from_end=True)[0].values
+    pre_swir = P.edge_composite(s2.B11, tm, tm < start, from_end=True)[0].values
+    with np.errstate(all="ignore"):
+        pre_mndwi = (pre_green - pre_swir) / (pre_green + pre_swir)
+    water_occ = load_water_occurrence(cat, bb_ll, geobox)
+    exclude = surface_exclude(pre_ndvi, pre_mndwi, water_occ)
+    log["excluded_ha"] = round(float(exclude.sum() * RES * RES / 1e4), 1)
+    log["water_occurrence"] = "jrc-gsw" if water_occ is not None else "pre-fire NDVI and MNDWI only"
+
     # ---- rules without snapping (size-scaled search radius + stand-affinity seed-and-grow + VIIRS seeds)
     inv = ~transform
     col, row = inv * (px, py)
     pt_rc, rad = (int(row), int(col)), r_search / RES
     vmask = viirs_seed_mask(key, f, like, transform, epsg)
-    core_seeds = (z2_comb >= 1.5) & date_ok2 & (dnbr_eff.values >= 0.08)
+    core_seeds = (z2_comb >= 1.5) & date_ok2 & (dnbr_eff.values >= 0.08) & ~exclude
     aff = stand_affinity(emb_unit, dist, near_pt, core_seeds=core_seeds)
-    raw1 = P.seed_and_grow(z1, dnbr1, date_ok1, viirs_mask=vmask) & near_pt
+    raw1 = P.seed_and_grow(z1, dnbr1, date_ok1, viirs_mask=vmask) & near_pt & ~exclude
     raw2 = P.seed_and_grow(z2_comb, dnbr_eff.values, date_ok2, viirs_mask=vmask,
-                           stand_aff=aff, stand_edges=emb_edges, dchar=dchar) & near_pt
-    rules = {
-        "std": P.clean(np.nan_to_num(dnbr1) > 0.10),
-        "v1": P.point_guided(P.clean(raw1), pt_rc, rad),
-        "v2": P.point_guided(P.clean(raw2), pt_rc, rad),
-    }
+                           stand_aff=aff, stand_edges=emb_edges, dchar=dchar) & near_pt & ~exclude
+    # Unburned / very low (dNBR < 0.10) stays out of the perimeter. Hole-fill cannot put it back.
+    raw1 &= P.above_outline(dnbr1)
+    raw2 &= P.above_outline(dnbr_eff.values)
 
-    ds = xr.Dataset({"dnbr_s2": (("y", "x"), dnbr1), "dnbr_adj": dnbr_eff, "z_adj": (("y", "x"), z2_comb),
+    ea_mask, ea_dnbr, ea_note = extended_assessment(
+        cat, f, epsg, bb_ll, like, start, pool, lab, exclude, near_pt, pt_rc, r_search,
+        emb_unit, emb_edges, vmask, dist)
+    log["extended_assessment"] = ea_note
+    dnbr_map = dnbr_eff.values.copy()
+    if ea_mask is not None and ea_mask.any():
+        # Severity of a pixel added by the next summer uses that summer's dNBR, which is the
+        # signal that put it inside the outline.
+        take = ea_mask & np.isfinite(ea_dnbr) & (np.isnan(dnbr_map) | (ea_dnbr > np.nan_to_num(dnbr_map, nan=-9)))
+        dnbr_map = dnbr_map.copy()
+        dnbr_map[take] = ea_dnbr[take]
+        raw2 = (raw2 | ea_mask) & ~exclude & P.above_outline(dnbr_map)
+        log["extended_assessment_ha"] = round(float(ea_mask.sum() * RES * RES / 1e4), 2)
+    rules = {
+        "std": P.clean((np.nan_to_num(dnbr1) >= P.OUTLINE_DNBR) & ~exclude, exclude=exclude),
+        "v1": P.point_guided(P.clean(raw1, exclude=exclude), pt_rc, rad),
+        "v2": P.point_guided(P.clean(raw2, exclude=exclude), pt_rc, rad),
+    }
+    rules["v1"] &= ~exclude & P.above_outline(dnbr1)
+    rules["v2"] &= ~exclude & P.above_outline(dnbr_map)
+
+    ds = xr.Dataset({"dnbr_s2": (("y", "x"), dnbr1),
+                     "dnbr_adj": (("y", "x"), dnbr_map.astype("float32")),
+                     "z_adj": (("y", "x"), z2_comb),
                      "dchar": (("y", "x"), dchar.astype("float32")),
                      "dt_thermal": (("y", "x"), dt_thermal.astype("float32")),
                      "tcc": (("y", "x"), tcc.astype("float32")),
@@ -509,7 +644,8 @@ def run(key):
                      "emb_edges": (("y", "x"), emb_edges.astype("uint8")),
                      "date_ok_adj": (("y", "x"), date_ok2.astype("uint8")),
                      "strata": (("y", "x"), lab.astype("int16")),
-                     "dem": (("y", "x"), dem.astype("float32"))},
+                     "dem": (("y", "x"), dem.astype("float32")),
+                     "exclude": (("y", "x"), exclude.astype("uint8"))},
                     coords={"y": s2.y, "x": s2.x})
     for b in ["B12", "B8A", "B04", "B03", "B02"]:
         ds[f"post_{b}"] = P.edge_composite(s2[b], tm, tm > end)[0]

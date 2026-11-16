@@ -161,7 +161,7 @@ Even when the code works as designed, free 20–30 m optical satellites (Sentine
 ## Issue 7 — Autumn Mountain Shadows & Senescence (`burn_5` 3× Over-Mapping) vs. Closed-Canopy Understory Attenuation
 
 ### What happened
-- In the intermediate test above (`review_v4`), `burn_5` (~37 ac reported, Oct 28, 2026) mapped **91.8 ac** (~2.5× reported) by pulling in scattered patches up to 1 km away on north/east-facing slopes and around Secret Meadow, while `burn_4` (~11.3 ac reported) only mapped **3.4 ac**.
+- In the intermediate test above (`sarah/sarah_3`, saved at the time as `review_v4`), `burn_5` (~37 ac reported, Oct 28, 2026) mapped **91.8 ac** (~2.5× reported) by pulling in scattered patches up to 1 km away on north/east-facing slopes and around Secret Meadow, while `burn_4` (~11.3 ac reported) only mapped **3.4 ac**.
 
 ### Ecological & Physical Root Causes
 1. **Topographic sun-shadow darkening in autumn mountains:** Between mid-October and early November at 39.5° N, solar elevation drops rapidly; north- and east-facing slopes darken in NIR/SWIR even without fire.
@@ -186,7 +186,7 @@ Even when the code works as designed, free 20–30 m optical satellites (Sentine
      - **Cosine stand affinity (`stand_aff`)** of every pixel to the pre-fire vegetation stand around the recorded point and core burned seeds, allowing `seed_and_grow()` to propagate into canopy-attenuated pixels (`z >= 0.75`, `dNBR >= 0.05`, date-matched or char-confirmed) **only within the same contiguous vegetation stand** (`stand_aff >= 0.72`).
      - **Watershed stand-boundary edges (`emb_edges`)** on the spatial gradient of $\hat{\mathbf{e}}_{y,x}$, added both as a barrier to region growing and into `unit_cells()` so compartments close along forest/meadow and forest/riparian boundaries as well as roads, streams, and ridgelines.
 
-### Results Comparison (`outputs_sarah_byer_all_things/` and `outputs_arkansas_all_things/`)
+### Results Comparison (`sarah/sarah_4` and `arkansas/ark_2`, before the later tightening described in `EVOLUTION.md`)
 
 #### A. Sarah Byer's 4 Sierra Nevada Burns (`inputs/sarah_byer_tests_2.csv`)
 
@@ -197,9 +197,9 @@ Even when the code works as designed, free 20–30 m optical satellites (Sentine
 | `burn_4` | 2026-10-27 | ~11.3 ac | 362 m | 44% | 0.8 ac | 16.7 ac (11.8 ac) | **23.7 ac** (26.4 ac) | Maps the lakeside terrace stand (16 days old) |
 | `burn_5` | 2026-10-28 | ~36.8 ac | 653 m | 37% | 2.6 ac | 1.4 ac | **21.6 ac** (**32.7 ac** snapped) | Maps **21.6 ac** (**32.7 ac** snapped vs. ~36.8 ac reported!) right over the 13 VIIRS hits without leaking into Secret Meadow |
 
-#### B. TNC Arkansas 6 Burns (`data/arkansas/burns.csv` — original `outputs_arkansas/` vs. `outputs_arkansas_all_things/`)
+#### B. TNC Arkansas 6 Burns (`data/arkansas/burns.csv` — `arkansas/ark_1` vs. `arkansas/ark_2`)
 
-| Burn | Date | Approx. ac | USFS/FIA TCC | Original `outputs_arkansas` (`best_effort`) | With Stand-Affinity Embeddings `best_effort` (`snapped`) | Confidence |
+| Burn | Date | Approx. ac | USFS/FIA TCC | `arkansas/ark_1` (`best_effort`) | `arkansas/ark_2` stand-affinity `best_effort` (`snapped`) | Confidence |
 |---|---|---|---|---|---|---|
 | `ar_ar_oak_west_unit` | 2026-01-06 | ~120 ac | 84% (closed forest) | 41.6 ac (medium) | **99.3 ac** (**113.6 ac** snapped) | **high** (+139% mapped under 84% canopy) |
 | `ar_lorance_creek_north` | 2026-01-15 | ~90 ac | 90% (closed forest) | 40.7 ac (medium) | **61.2 ac** (**70.0 ac** snapped) | **high** (+50% mapped under 90% canopy) |

@@ -77,8 +77,11 @@ If a run fails, open it in **Actions** and read the red step: it names the probl
   the Actions secret `FIRMS_MAP_KEY` (<https://firms.modaps.eosdis.nasa.gov/api>). Burns from
   past years need no key.
 - **Where it works:** the lower 48 US states, from about 2017 on.
-- **Troubleshooting log:** see [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) for a record of edge
-  cases found during testing and how they were fixed.
+- **How the maps changed:** see [`EVOLUTION.md`](EVOLUTION.md) for the test runs in order
+  (what was tried, and how well it worked). Past Arkansas runs are in `arkansas/ark_1`
+  and `arkansas/ark_2`. Past Sierra runs are in `sarah/sarah_1` through `sarah/sarah_4`.
+- **Troubleshooting log:** see [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) for the technical
+  record of the same edge cases.
 
 ## Run on your own computer (optional, no burn limit)
 

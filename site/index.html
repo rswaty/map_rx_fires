@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Burn maps</title>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+  <link rel="stylesheet" href="styles.css?v=5">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>Burn maps</h1>
+      <p>Satellite estimates of prescribed burns. Not checked on the ground.</p>
+    </div>
+    <nav aria-label="Sections">
+      <button type="button" id="tab-map" aria-selected="true">Map</button>
+      <button type="button" id="tab-methods" aria-selected="false">Methods</button>
+    </nav>
+  </header>
+
+  <div id="view-map">
+    <aside id="panel">
+      <div id="places" role="group" aria-label="Places"></div>
+      <p id="progress" class="progress"></p>
+      <p id="list-note" class="note" hidden></p>
+      <div id="burn-list"></div>
+      <div id="detail"></div>
+      <div class="tools">
+        <div id="pictures" hidden>
+          <p class="tools-title">Pictures around the burn</p>
+          <p class="fine">One picture at a time. In the satellite pictures, healthy trees look green and a fresh scar looks dark. Embedding pictures use their own colors, so similar ground looks similar.</p>
+          <div id="picture-list"></div>
+        </div>
+        <p class="tools-title">On the map</p>
+        <label class="slider">Burn color
+          <input type="range" id="opacity" min="0.15" max="0.75" step="0.05" value="0.4" aria-valuetext="See-through">
+          <span class="slider-ends"><span>Light</span><span>Solid</span></span>
+        </label>
+        <label class="check"><input type="checkbox" id="show-severity"> How strong the change looks</label>
+        <label class="check" id="heat-control" hidden><input type="checkbox" id="show-heat"> Where heat was seen</label>
+        <label class="check"><input type="checkbox" id="show-snap"> Line pulled out to nearby roads and ridges</label>
+        <p id="layer-note" class="fine"></p>
+      </div>
+      <button type="button" id="download" class="download">Download the notes</button>
+    </aside>
+    <div id="map-wrap">
+      <div id="map" role="region" aria-label="Map"></div>
+      <div id="legend"></div>
+      <p id="map-error" class="map-error" hidden></p>
+    </div>
+  </div>
+
+  <article id="view-methods" hidden>
+    <nav id="methods-toc" aria-label="Methods contents">
+      <p class="toc-kicker">Methods</p>
+      <p>Contents</p>
+      <a href="#methods/start">What we start from</a>
+      <a href="#methods/line">What the line is</a>
+      <a href="#methods/score">The score</a>
+      <a href="#methods/pictures">Pictures around the burn</a>
+      <a href="#methods/acres">Why the acres often do not match</a>
+      <a href="#methods/marks">Marks you can turn on</a>
+      <a href="#methods/limits">What this is not</a>
+      <a href="#methods/map-packets">Map packets</a>
+      <a href="#methods/technical">Technical notes</a>
+    </nav>
+    <div class="methods-scroll">
+    <div class="methods-body">
+    <h2 id="start">What we start from</h2>
+    <p>A point, a date, and the approximate acres you reported. Nobody supplies a burn perimeter. The acres only set how far around the point to look.</p>
+
+    <h2 id="line">What the line is</h2>
+    <p>The line is where the tree canopy changed after the burn, seen in free satellite pictures taken before and after that date. The map on the Map tab is the outline we trust most. The faint circle is the area that was searched.</p>
+
+    <h2 id="score">The score</h2>
+    <p>The score is how much a spot lost its green-leaf contrast between clear pictures before the burn and clear pictures after it. Green leaves are bright in one kind of light and dark in another. Char flips that. The score is the before value minus the after value, so a bigger number is a stronger change. No change is about 0. It is not a percent and not a temperature.</p>
+    <p>The same cutoffs are used on every burn and on every part of a burn. They are a published scale for this satellite measure. They have not been checked on the ground for these fires.</p>
+    <ul>
+      <li>Very light: under 0.10</li>
+      <li>Light: 0.10 to 0.27</li>
+      <li>Moderate: 0.27 to 0.44</li>
+      <li>High: 0.44 to 0.66</li>
+      <li>Very high: over 0.66</li>
+    </ul>
+    <p>Before the score is taken, the same change in similar unburned ground on those days is subtracted, and shade on a hillside is taken out, so the season turning does not count as the fire. Where the crowns scorch slowly, later pictures are included. Under a thick canopy, a spot that also shows char is scored a little higher, so the tree tops do not hide it. The outline itself starts at 0.10, which is why very light is uncommon.</p>
+
+    <h2 id="pictures">Pictures around the burn</h2>
+    <p>Choose a burn to turn on a picture from the clear days just before it or just after it. Landsat is the coarser pair. Sentinel is the finer pair. Healthy trees look green and a fresh scar looks dark red or brown. Each of those pictures is built from the few clearest looks closest to the burn, and those dates are listed beside the switch.</p>
+    <p>The embedding pictures are a yearly summary of the vegetation, not a photo of the fire. The same colors mean the same kind of ground in both years. A 2026 summary is not published yet, so a burn from 2026 shows only the years before it. A burn from 2025 can also show that year's summary, which includes the rest of the year after the fire.</p>
+
+    <h2 id="acres">Why the acres often do not match</h2>
+    <p>The pictures see the top of the trees. A fire that stays on the ground under a closed canopy often leaves little or no change up there, so the line is smaller than the unit you burned. A small fire, a narrow strip, or a burn still under snow can be missing entirely. A line that is larger than you reported usually means nearby ground changed at the same time, such as curing grass, a dropping lake, or another burn. Those edges need a look.</p>
+
+    <h2 id="marks">Marks you can turn on</h2>
+    <ul>
+      <li><strong>How strong the change looks</strong> colors the outline by the score above, from very light to very high.</li>
+      <li><strong>Where heat was seen</strong> is shown when those marks were saved with the maps. It confirms fire while it was burning. The marks are not the edge of the burn, and each one covers a large area. A cool or short fire is often missed.</li>
+      <li><strong>Line pulled out to nearby roads and ridges</strong> is the same outline, adjusted to roads, trails, streams, and ridges. It is a suggestion for where a control line might fall, not a surveyed boundary.</li>
+    </ul>
+
+    <h2 id="limits">What this is not</h2>
+    <p>A field survey. The line has not been checked on the ground. The buttons on the Map tab are how you say whether it matches the unit you burned.</p>
+
+    <h2 id="map-packets">Map packets</h2>
+    <p>The longer packets, which include the satellite names, are saved with each place.</p>
+    <div id="packets"></div>
+
+    <h2 id="technical">Technical notes</h2>
+    <p>The sections above are the plain account. This section names the satellites, the index, and the cutoffs used to draw the line.</p>
+
+    <h3>What is measured</h3>
+    <p>The score is differenced normalized burn ratio, dNBR. Normalized burn ratio is (near-infrared − shortwave infrared) / (near-infrared + shortwave infrared), using Sentinel-2 bands B8A and B12, and the Landsat equivalents. The score is the before value minus the after value. Green canopy scores high on the ratio. Char scores low. A score of 0.27 is a drop of 0.27 on that index. It is not a percent.</p>
+    <p>Before that subtraction, each date is compared with similar unburned ground outside the search area, grouped by TESSERA embeddings, and hill shading is removed. Where the only change looks like leaf-off or curing grass, the score is set to 0. Where char also increased under a canopy, the score is multiplied by a factor between 1 and about 1.5 so the crowns do not hide it. The outline keeps ground at or above 0.10. Water and ground that was already bare are left out. The kept ground has to connect back to the recorded point and be dated to the burn.</p>
+
+    <h3>Severity classes</h3>
+    <p>Inside the outline, each 20 m square is classed with the Key and Benson (2006) breaks. The same numbers are used on every burn. They have not been checked against field plots for these fires.</p>
+    <table>
+      <thead>
+        <tr><th>On the map</th><th>dNBR</th><th>Published name</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Very light</td><td>under 0.10</td><td>Unburned / very low</td></tr>
+        <tr><td>Light</td><td>0.10 to 0.27</td><td>Low</td></tr>
+        <tr><td>Moderate</td><td>0.27 to 0.44</td><td>Moderate-low</td></tr>
+        <tr><td>High</td><td>0.44 to 0.66</td><td>Moderate-high</td></tr>
+        <tr><td>Very high</td><td>over 0.66</td><td>High</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Satellites and pictures</h3>
+    <p>Sentinel-2 surface reflectance is used at 20 m. Landsat 8/9 surface reflectance is used at 30 m and resampled to that same grid. The search uses clear looks from 60 days before the burn to 45 days after it. Each before picture is the median of up to three clear looks closest to the burn. Each after picture also keeps the lowest later looks when there are enough of them, so delayed crown scorch is not missed. The false color is shortwave infrared, near-infrared, and red.</p>
+    <table>
+      <thead>
+        <tr><th>Outline</th><th>Rule</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Landsat before / after</td><td>Landsat only, next to the point and dated to the burn</td></tr>
+        <tr><td>Sentinel before / after</td><td>Sentinel-2 only, same rule, no seasonal correction</td></tr>
+        <tr><td>The filled outline</td><td>Sentinel-2, Landsat, and the embedding correction together</td></tr>
+        <tr><td>Line pulled out to roads and ridges</td><td>That outline, adjusted to roads, trails, streams, and ridgelines</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Embeddings</h3>
+    <p>TESSERA publishes a 128-number summary of each spot for a whole year. The analysis uses the year before the burn to group similar vegetation, so the season changing is not counted as the fire. The pictures on the map are that summary reduced to three colors, with the same colors in 2024 and 2025. A 2026 summary is not published. For a burn in 2025, the 2025 picture includes the months after the fire. For a burn in 2026, both pictures are from before the fire.</p>
+
+    <h3>Heat and the acre tags</h3>
+    <p>Where heat marks were saved, they are VIIRS detections at about 375 m, from the day before the burn through two days after. A mark counts as this burn when it falls inside the search circle plus 200 m. Marks farther than 2 km are left off, because they are a different fire. The search circle is three times the radius of a circle with the reported acres, and is kept between 350 and 1,000 m.</p>
+    <p>The tags use the raw mapped acres, not the rounded numbers on the page. Close to the acres you reported is a mapped-to-reported ratio from 0.70 to 1.35. Larger is above 1.35. Smaller is below 0.70. Fire confirmed, little change in the trees means heat was seen inside the search and the mapped area is under half of what was reported. Hard to see means less than 0.5 acres were mapped.</p>
+    </div>
+    </div>
+  </article>
+
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="app.js?v=5"></script>
+</body>
+</html>

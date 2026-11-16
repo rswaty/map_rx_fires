@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import pipeline as P  # noqa: E402
 import pipeline_v2 as V  # noqa: E402
 
-OUT = V.ROOT / "outputs_arkansas"
+OUT = V.ROOT / "outputs"
 
 
 def set_output(out):
@@ -67,7 +67,8 @@ def load_landsat(cat, bb_ll, geobox, t0, t1):
     return out.sel(time=keep)
 
 
-def point_date_rule(nbr, tm, start, end, pt_rc, viirs_mask=None, near_pt=None, r_search=P.POINT_RADIUS_M):
+def point_date_rule(nbr, tm, start, end, pt_rc, viirs_mask=None, near_pt=None, r_search=P.POINT_RADIUS_M,
+                    exclude=None):
     pre, _ = P.edge_composite(nbr, tm, tm < start, from_end=True)
     post, _ = P.post_scorch_composite(nbr, tm, tm > end)
     dnbr = pre - post
@@ -81,7 +82,13 @@ def point_date_rule(nbr, tm, start, end, pt_rc, viirs_mask=None, near_pt=None, r
     raw = P.seed_and_grow(z, dnbr.values, date_ok, viirs_mask=viirs_mask)
     if near_pt is not None:
         raw = raw & near_pt
-    rule = P.point_guided(P.clean(raw), pt_rc, r_search / P.RES)
+    if exclude is not None:
+        raw = raw & ~exclude
+    raw = raw & P.above_outline(dnbr.values)
+    rule = P.point_guided(P.clean(raw, exclude=exclude), pt_rc, r_search / P.RES)
+    rule = rule & P.above_outline(dnbr.values)
+    if exclude is not None:
+        rule = rule & ~exclude
     return dnbr.values, rule
 
 
@@ -89,7 +96,9 @@ def run(key):
     f = json.loads((OUT / "fires.json").read_text())[key]
     log = json.loads((OUT / key / "run_log.json").read_text())
     with xr.open_dataset(OUT / key / "layers.nc", decode_coords="all") as src:
-        grid = src[["dnbr_s2"]].load()
+        keep = ["dnbr_s2"] + (["exclude"] if "exclude" in src else [])
+        grid = src[keep].load()
+    exclude = grid["exclude"].values.astype(bool) if "exclude" in grid else None
     start, end = pd.Timestamp(f["start"]), pd.Timestamp(f["end"])
     epsg, (px, py), _, bb_ll = P.make_window(f)
     cat = P.open_stac()
@@ -116,7 +125,8 @@ def run(key):
     if ls is not None and ls.sizes["time"]:
         ls = ls.assign_coords(x=grid.x, y=grid.y)
         tl = pd.DatetimeIndex(ls.time.values)
-        dn, rule = point_date_rule(ls.NBR, tl, start, end, pt_rc, viirs_mask=vmask, near_pt=near_pt, r_search=r_search)
+        dn, rule = point_date_rule(ls.NBR, tl, start, end, pt_rc, viirs_mask=vmask, near_pt=near_pt,
+                                   r_search=r_search, exclude=exclude)
         for b in ["B12", "B8A", "B04"]:
             ds[f"ls_pre_{b}"] = P.edge_composite(ls[b], tl, tl < start, from_end=True)[0]
             ds[f"ls_post_{b}"] = P.edge_composite(ls[b], tl, tl > end)[0]
@@ -133,7 +143,8 @@ def run(key):
     area_m2 = f["reported_acres"] * 4046.86
     pool = np.hypot(xx - px, yy - py) > P.POINT_RADIUS_M + 1.5 * np.sqrt(area_m2 / np.pi)
     adj = V.adjust_series(nbr, np.zeros(pool.shape, int), pool)
-    dn, rule = point_date_rule(adj, tm2, start, end, pt_rc, viirs_mask=vmask, near_pt=near_pt, r_search=r_search)
+    dn, rule = point_date_rule(adj, tm2, start, end, pt_rc, viirs_mask=vmask, near_pt=near_pt,
+                               r_search=r_search, exclude=exclude)
     ds["dnbr_combo"] = (("y", "x"), dn)
     ds["rule_combo"] = (("y", "x"), rule.astype("uint8"))
     s2t = pd.DatetimeIndex(s2.time.values)

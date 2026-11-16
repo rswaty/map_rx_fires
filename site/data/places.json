@@ -1,0 +1,14 @@
+[
+  {
+    "id": "sierra",
+    "name": "Sierra",
+    "file": "data/sierra.json",
+    "summary_pdf": "../sarah/sarah_4/review/summary.pdf"
+  },
+  {
+    "id": "arkansas",
+    "name": "Arkansas",
+    "file": "data/arkansas.json",
+    "summary_pdf": "../arkansas/ark_2/review/summary.pdf"
+  }
+]

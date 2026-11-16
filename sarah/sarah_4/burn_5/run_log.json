@@ -1,0 +1,29 @@
+{
+  "key": "burn_5",
+  "epsg": 32610,
+  "point_xy": [
+    733943.0155923408,
+    4370854.857322883
+  ],
+  "s2_looks": 27,
+  "landsat_looks": 4,
+  "search_radius_m": 653.0,
+  "tcc_source": "usfs_fia_nlcd_tcc_2021",
+  "mean_tcc_pct": 36.7,
+  "first_clear_after_days_merged": 2,
+  "first_clear_after_days_s2": 2,
+  "strata": "tessera",
+  "excluded_ha": 167.2,
+  "water_occurrence": "jrc-gsw",
+  "extended_assessment": "next July-September is still ahead",
+  "control_line_features": 98,
+  "control_line_source": "s3://overturemaps-us-west-2/release/2026-09-23.1",
+  "candidate_units": 1232,
+  "mapped_ha": {
+    "std": 104.08,
+    "v1": 0.36,
+    "v2": 6.4,
+    "v1_snap": 0.0,
+    "v2_snap": 10.84
+  }
+}
