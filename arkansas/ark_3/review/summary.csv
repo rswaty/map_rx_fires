@@ -1,0 +1,7 @@
+key,status,managed_area,burn_unit,burn_date,reported_acres,ac_landsat,ac_sentinel,ac_combined,ac_best_effort,ac_snapped,viirs_detections,best_effort_confidence,best_effort_flags,first_clear_image_days_after,s2_images,landsat_images,mean_tcc_pct,search_radius_m,median_dnbr_in_best_effort,best_ac_unburned_very_low,best_ac_low,best_ac_moderate_low,best_ac_moderate_high,best_ac_high,lat,lon,burn_type
+ar_ar_oak_west_unit,ok,AR Oak NA,West unit,2026-01-06,120.0,83.0,41.1,40.3,106.6,101.5,,high,,1,14,9,83.7,1000.0,0.278,0.0,49.6,53.3,3.7,0.0,33.6542,-93.1754,Broadcast
+ar_lorance_creek_north,ok,Lorance Creek NA-Preserve,North,2026-01-15,90.0,53.0,59.1,43.6,60.6,57.1,,high,,3,10,6,90.2,1000.0,0.303,0.0,22.7,34.8,3.1,0.0,34.5851,-92.2494,Broadcast
+ar_rattlesnake_ridge_maumelle_pin,ok,Rattlesnake Ridge NA,Maumelle Pinnacles unit,2026-03-20,135.0,39.7,5.1,0.8,94.8,89.8,,high,,2,14,10,89.2,1000.0,0.227,0.0,62.3,28.6,3.9,0.1,34.8458,-92.5219,Broadcast
+ar_prairie_ridge_preserve_north_unit,ok,Prairie Ridge Preserve,North unit,2026-05-08,130.0,6.2,7.7,76.0,71.3,69.5,,high,,1,14,12,58.6,1000.0,0.306,0.0,22.9,45.4,3.0,0.0,34.1024,-93.1646,Broadcast
+ar_felsenthal_west_dollar_junct,ok,Felsenthal-West / Huttig Pine Flatwoods,Dollar Junction,2026-05-14,200.0,85.9,120.6,75.9,189.7,185.5,,high,,8,13,8,86.6,1000.0,0.314,0.0,74.0,63.2,43.1,9.4,33.0595,-92.1732,Broadcast
+ar_dunahoo_preserve_entire,ok,Dunahoo Preserve,Entire,2026-06-29,110.0,15.6,75.1,75.5,114.6,109.5,,high,,2,15,7,81.3,1000.0,0.256,0.0,63.0,45.3,5.9,0.4,34.5098,-92.4807,Broadcast

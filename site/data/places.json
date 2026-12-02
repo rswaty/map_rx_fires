@@ -6,9 +6,21 @@
     "summary_pdf": "../sarah/sarah_4/review/summary.pdf"
   },
   {
+    "id": "independence_lake_take_2",
+    "name": "Independence Lake-take 2",
+    "file": "data/independence_lake_take_2.json",
+    "summary_pdf": "../sarah/sarah_5/review/summary.pdf"
+  },
+  {
     "id": "arkansas",
     "name": "Arkansas",
     "file": "data/arkansas.json",
     "summary_pdf": "../arkansas/ark_2/review/summary.pdf"
+  },
+  {
+    "id": "arkansas_take_2",
+    "name": "Arkansas-take 2",
+    "file": "data/arkansas_take_2.json",
+    "summary_pdf": "../arkansas/ark_3/review/summary.pdf"
   }
 ]

@@ -1,0 +1,34 @@
+{
+  "key": "ar_lorance_creek_north",
+  "epsg": 32615,
+  "point_xy": [
+    568838.12573582,
+    3827289.7601413573
+  ],
+  "s2_looks": 10,
+  "landsat_looks": 6,
+  "hls_l30_looks": 3,
+  "hls_collection": "hls2-l30",
+  "search_radius_m": 1000.0,
+  "tcc_source": "usfs_fia_nlcd_tcc_2021",
+  "mean_tcc_pct": 90.2,
+  "open_cover_pct": 0.7,
+  "forest_cover_pct": 89.6,
+  "first_clear_after_days_merged": 3,
+  "first_clear_after_days_s2": 7,
+  "strata": "tessera",
+  "excluded_ha": 8.6,
+  "water_occurrence": "jrc-gsw",
+  "viirs_seed_pixels": 0,
+  "extended_assessment": "Jul\u2013Sep 2025 vs Jul\u2013Sep 2026; 19+20 clear looks; 0.0 ha",
+  "candidate_units": 778,
+  "mapped_ha": {
+    "std": 65.8,
+    "v1": 23.92,
+    "v2": 24.52,
+    "v1_snap": 22.72,
+    "v2_snap": 23.12
+  },
+  "control_line_features": 230,
+  "control_line_source": "s3://overturemaps-us-west-2/release/2026-09-23.1"
+}

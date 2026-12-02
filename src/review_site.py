@@ -40,12 +40,28 @@ PLACES = [
         "list_note": "These burns are listed by date. Unit names were not in the table.",
     },
     {
+        "id": "independence_lake_take_2",
+        "name": "Independence Lake-take 2",
+        "summary": ROOT / "sarah/sarah_5/review/summary.csv",
+        "gpkg": ROOT / "sarah/sarah_5/review/burns.gpkg",
+        "pdf_dir": "sarah/sarah_5/review",
+        "list_note": "Same Independence Lake burns with the take-2 mapping rules (open vs forest rules, darkest-day char, roads that trim not fill, and heat marks as confirmation only).",
+    },
+    {
         "id": "arkansas",
         "name": "Arkansas",
         "summary": ROOT / "arkansas/ark_2/review/summary.csv",
         "gpkg": ROOT / "arkansas/ark_2/review/burns.gpkg",
         "pdf_dir": "arkansas/ark_2/review",
         "list_note": "",
+    },
+    {
+        "id": "arkansas_take_2",
+        "name": "Arkansas-take 2",
+        "summary": ROOT / "arkansas/ark_3/review/summary.csv",
+        "gpkg": ROOT / "arkansas/ark_3/review/burns.gpkg",
+        "pdf_dir": "arkansas/ark_3/review",
+        "list_note": "Same Arkansas burns with the take-2 mapping rules.",
     },
 ]
 

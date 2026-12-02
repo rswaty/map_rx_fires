@@ -565,31 +565,8 @@ function padBox(box, fraction) {
   return [[box[0] - dx, box[1] - dy], [box[2] + dx, box[3] + dy]];
 }
 
-const CREW = ["👩‍🚒", "👩‍🪚", "🛻", "🪓", "💧", "🔥"];
-let crewMarkers = [];
-
 function placeCrew() {
-  for (const marker of crewMarkers) marker.remove();
-  crewMarkers = [];
-  const burn = currentBurn();
-  const features = state.place && state.place.layers.burn && state.place.layers.burn.features;
-  if (!burn || !features) return;
-  const feature = features.find((item) => item.properties.key === burn.key);
-  const ring = feature && outerRing(feature.geometry);
-  if (!ring) return;
-  let center = ringCentroid(ring);
-  if (!insideRing(center[0], center[1], ring)) {
-    const point = (state.place.layers.points.features || []).find((item) => item.properties.key === burn.key);
-    if (point) center = point.geometry.coordinates.slice();
-  }
-  CREW.forEach((emoji, index) => {
-    const spot = spotInside(ring, center, index / (CREW.length - 1));
-    const el = document.createElement("div");
-    el.className = "crew-mark";
-    el.textContent = emoji;
-    el.setAttribute("aria-hidden", "true");
-    crewMarkers.push(new maplibregl.Marker({ element: el, anchor: "center" }).setLngLat(spot).addTo(map));
-  });
+  // Intentionally empty: decorative crew marks were removed.
 }
 
 function outerRing(geometry) {

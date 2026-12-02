@@ -146,13 +146,16 @@
     <p>TESSERA publishes a 128-number summary of each spot for a whole year. The analysis uses the year before the burn to group similar vegetation, so the season changing is not counted as the fire. The pictures on the map are that summary reduced to three colors, with the same colors in 2024 and 2025. A 2026 summary is not published. For a burn in 2025, the 2025 picture includes the months after the fire. For a burn in 2026, both pictures are from before the fire.</p>
 
     <h3>Heat and the acre tags</h3>
-    <p>Where heat marks were saved, they are VIIRS detections at about 375 m, from the day before the burn through two days after. A mark counts as this burn when it falls inside the search circle plus 200 m. Marks farther than 2 km are left off, because they are a different fire. The search circle is three times the radius of a circle with the reported acres, and is kept between 350 and 1,000 m.</p>
+    <p>Where heat marks were saved, they are VIIRS detections at about 375 m. On the take-2 maps they are confirmation only: same calendar day as the burn, nearer to this point than to a neighboring burn, and they never start a new outline by themselves. Marks farther than 2 km are left off. The search circle is three times the radius of a circle with the reported acres, and is kept between 350 and 1,000 m.</p>
     <p>The tags use the raw mapped acres, not the rounded numbers on the page. Close to the acres you reported is a mapped-to-reported ratio from 0.70 to 1.35. Larger is above 1.35. Smaller is below 0.70. Fire confirmed, little change in the trees means heat was seen inside the search and the mapped area is under half of what was reported. Hard to see means less than 0.5 acres were mapped.</p>
+
+    <h3>Take 2 rules</h3>
+    <p>Independence Lake-take 2 and Arkansas-take 2 use the same outline idea with five changes that apply everywhere: open cover and forest use different growth rules from tree-canopy cover; post-fire char uses the darkest look that also appears on a second clear day; roads and ridges trim spillover and do not fill a unit from a partial scar; a separate patch on the far side of a road is dropped unless it has its own strong core; Harmonized Landsat (HLS L30) is added to the time series when available, while the outline stays on 20 m Sentinel-2.</p>
     </div>
     </div>
   </article>
 
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
-  <script src="app.js?v=5"></script>
+  <script src="app.js?v=6"></script>
 </body>
 </html>

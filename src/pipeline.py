@@ -229,6 +229,39 @@ def post_scorch_composite(da, times, mask_time, n=3):
     return xr.DataArray(out, dims=("y", "x"), coords={"y": da.y, "x": da.x}), k
 
 
+def persistent_extremum(da, times, mask_time, how="min", n_keep=2):
+    """Per-pixel darkest (min) or brightest (max) value that also appears on a second clear look.
+
+    Used for post-fire char / darkening: one cloudy or shadowed date must not define "black".
+    With fewer than two clear looks, falls back to the single available value.
+    """
+    sub = da.sel(time=mask_time)
+    if sub.sizes["time"] == 0:
+        return xr.DataArray(np.full(da.shape[-2:], np.nan), dims=("y", "x"),
+                            coords={"y": da.y, "x": da.x}), 0
+    arr = sub.values.astype("float64")
+    with np.errstate(all="ignore"):
+        if how == "min":
+            # Sort ascending; require the 2nd-lowest finite value when it exists.
+            ordered = np.sort(arr, axis=0)
+            first = ordered[0]
+            second = ordered[1] if ordered.shape[0] >= 2 else ordered[0]
+            n_finite = np.isfinite(arr).sum(axis=0)
+            out = np.where(n_finite >= n_keep, second, first)
+        else:
+            ordered = np.sort(arr, axis=0)
+            # NaNs sort to the end; take from the finite tail.
+            n_finite = np.isfinite(arr).sum(axis=0)
+            # Build last / 2nd-last finite via reverse sort of negated values.
+            rev = np.sort(-np.where(np.isfinite(arr), arr, -np.inf), axis=0)
+            first = -rev[0]
+            second = -rev[1] if rev.shape[0] >= 2 else first
+            first = np.where(np.isfinite(first) & (first < np.inf), first, np.nan)
+            second = np.where(np.isfinite(second) & (second < np.inf), second, first)
+            out = np.where(n_finite >= n_keep, second, first)
+    return xr.DataArray(out.astype("float32"), dims=("y", "x"), coords={"y": da.y, "x": da.x}), int(sub.sizes["time"])
+
+
 def break_dates(nbr):
     """Per-pixel largest *persistent* NBR drop between consecutive clear looks.
 
@@ -398,33 +431,79 @@ def above_outline(dnbr):
 
 
 def seed_and_grow(z, dnbr, date_ok, viirs_mask=None, stand_aff=None, stand_edges=None, dchar=None,
+                  open_cover=None, forest_cover=None, slope_pref=None,
                   z_seed=1.5, z_grow=1.2, dnbr_min=0.08, max_grow_px=2, z_stand=0.75, dnbr_stand=0.05):
     """Two-stage hysteresis thresholding:
-    1. Core burn seeds (z >= z_seed & date_ok & dnbr >= dnbr_min, or z >= z_grow inside a VIIRS
-       active-fire footprint) grow up to max_grow_px (40 m) into adjacent date-matched pixels.
+    1. Core burn seeds (z >= z_seed & date_ok & dnbr >= dnbr_min). VIIRS never starts a seed;
+       at most it allows one growth step from an optical seed already present.
     2. When pre-fire TESSERA embedding stand-affinity (stand_aff) is provided, seeds also grow
        within the same contiguous vegetation stand (stand_aff >= 0.72, stopped by stand_edges)
-       into canopy-attenuated pixels (z >= 0.75, dnbr >= 0.05) that darkened on the burn date
-       or show a sub-pixel char increase."""
+       into canopy-attenuated pixels. Forest cover may use a slightly lower dNBR growth floor;
+       open cover keeps the hard floor and needs char that did not fall.
+    3. Optional slope_pref (0..1) only nudges growth after a seed exists; it never creates seeds.
+    """
     zv = np.nan_to_num(z, nan=-9.0)
     dv = np.nan_to_num(dnbr, nan=0.0)
     cv = np.nan_to_num(dchar, nan=0.0) if dchar is not None else np.zeros_like(zv)
-    seeds = (zv >= z_seed) & date_ok & (dv >= dnbr_min)
-    if viirs_mask is not None and np.any(viirs_mask):
-        seeds |= viirs_mask & (zv >= z_grow) & date_ok & (dv >= dnbr_min)
+    open_m = np.zeros_like(zv, bool) if open_cover is None else np.asarray(open_cover, bool)
+    forest_m = np.zeros_like(zv, bool) if forest_cover is None else np.asarray(forest_cover, bool)
+    # Open cover: require char to have risen (or stay non-open) before a pixel can seed.
+    open_ok = (~open_m) | (cv >= 0.01)
+    seeds = (zv >= z_seed) & date_ok & (dv >= dnbr_min) & open_ok
     if stand_aff is not None and not np.any(seeds):
-        # In dense closed-canopy stands where no single pixel hit z >= 1.5, allow high-affinity
-        # stand pixels with both date-matched drop and char increase to act as seeds
-        seeds |= (stand_aff >= 0.80) & date_ok & (zv >= 1.1) & (dv >= 0.06) & (cv >= 0.01)
+        # Closed-canopy fallback: high stand affinity + date match + char, no VIIRS shortcut.
+        seeds |= (stand_aff >= 0.80) & date_ok & (zv >= 1.1) & (dv >= 0.06) & (cv >= 0.01) & open_ok
     if not np.any(seeds):
         return np.zeros_like(seeds, bool)
-    cand = (zv >= z_grow) & date_ok & (dv >= dnbr_min) & ndi.binary_dilation(seeds, iterations=max_grow_px)
-    grown = ndi.binary_propagation(seeds, mask=cand, structure=np.ones((3, 3), int))
+    # Near-seed growth. VIIRS may extend one step from an optical seed, never invent one.
+    grow_floor = np.where(forest_m, min(dnbr_stand, 0.05), dnbr_min)
+    if slope_pref is not None:
+        sp = np.nan_to_num(np.asarray(slope_pref, dtype="float64"), nan=0.0)
+        zv_eff = zv + 0.15 * np.clip(sp, 0.0, 1.0)
+    else:
+        zv_eff = zv
+    cand = (zv_eff >= z_grow) & date_ok & (dv >= grow_floor) & open_ok
+    cand &= ndi.binary_dilation(seeds, iterations=max_grow_px)
+    if viirs_mask is not None and np.any(viirs_mask):
+        cand |= viirs_mask & ndi.binary_dilation(seeds, iterations=1) & date_ok & (dv >= grow_floor) & open_ok & (zv_eff >= z_grow - 0.15)
+    grown = ndi.binary_propagation(seeds, mask=cand | seeds, structure=np.ones((3, 3), int))
     if stand_aff is not None:
         barrier = np.zeros_like(seeds, bool) if stand_edges is None else stand_edges.astype(bool)
-        same_stand = (stand_aff >= 0.72) & (~barrier) & (zv >= z_stand) & (dv >= dnbr_stand) & (date_ok | (cv >= 0.015))
+        stand_floor = np.where(forest_m, min(dnbr_stand, 0.05), max(dnbr_stand, 0.08))
+        same_stand = ((stand_aff >= 0.72) & (~barrier) & (zv_eff >= z_stand) & (dv >= stand_floor)
+                      & (date_ok | (cv >= 0.015)) & open_ok)
         grown |= ndi.binary_propagation(seeds, mask=same_stand | seeds, structure=np.ones((3, 3), int))
     return grown
+
+
+def drop_patches_across_lines(mask, lines, core_seeds, pt_rc, attach_m=POINT_ATTACH_M):
+    """Keep patches that reach the recorded point without crossing a control line, or that
+    hold their own strong core seed. A disconnected piece on the far side of a road is dropped
+    unless it has independent optical evidence."""
+    m = np.asarray(mask, dtype=bool)
+    if not m.any():
+        return m
+    blocked = np.asarray(lines, dtype=bool) if lines is not None else np.zeros_like(m)
+    walkable = m & ~blocked
+    yy, xx = np.ogrid[:m.shape[0], :m.shape[1]]
+    dist = np.hypot(yy - pt_rc[0], xx - pt_rc[1])
+    # Flood from the point through walkable burn (and a 1-pixel gap fill that still respects lines).
+    start = np.zeros_like(m)
+    r0, c0 = pt_rc
+    if 0 <= r0 < m.shape[0] and 0 <= c0 < m.shape[1]:
+        start[r0, c0] = True
+    near_pt = dist <= (attach_m / RES)
+    seed_zone = start | (walkable & near_pt & (dist <= 2))
+    reachable = ndi.binary_propagation(seed_zone & ~blocked, mask=(walkable | seed_zone) & ~blocked,
+                                       structure=np.ones((3, 3), int))
+    cores = np.asarray(core_seeds, dtype=bool) if core_seeds is not None else np.zeros_like(m)
+    lab, n = ndi.label(m)
+    keep = np.zeros(n + 1, bool)
+    for i in range(1, n + 1):
+        pix = lab == i
+        if (reachable & pix).any() or (cores & pix).any():
+            keep[i] = True
+    return m & keep[lab]
 
 
 def point_guided(mask, pt_rc, radius_px):

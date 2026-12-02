@@ -51,9 +51,11 @@ RES = P.RES
 N_STRATA = 30
 MIN_STRATUM_PX = 30
 DEM_RIDGE_DEPTH_M = 20      # basins shallower than this are merged
-SNAP_FILL_FRAC = 0.4        # unit >= 40% mapped burned -> fill whole unit
+SNAP_FILL_FRAC = 1.01       # never fill a unit from a partial scar (roads are walls, not paint)
 SNAP_TRIM_FRAC = 0.1        # unit < 10% mapped burned -> treat as spill-over, drop
 SNAP_MAX_UNIT_X = 3         # units > 3x reported size are not used for snapping
+OPEN_TCC_MAX = 30.0          # cover stratification: open grass/shrub/meadow
+FOREST_TCC_MIN = 40.0        # cover stratification: woodland / forest
 OVERTURE = "s3://overturemaps-us-west-2/release/2026-09-23.1"
 
 
@@ -98,6 +100,85 @@ def load_landsat(cat, bb_ll, geobox, t0, t1, with_thermal=False):
         return nbr
     st_c = (ds.lwir11.astype("float32") * 0.00341802 + 149.0 - 273.15).where(~invalid & (ds.lwir11 > 0))
     return nbr, st_c.sel(time=keep)
+
+
+def load_hls_l30(cat, bb_ll, geobox, t0, t1):
+    """HLS L30 (harmonized Landsat NBAR) as an extra clear-look stack beside native Sentinel-2.
+
+    Keeps the outline on 20 m Sentinel; HLS only densifies the merged NBR time series.
+    Returns None when the collection is unavailable or empty for this window.
+    """
+    # Probe once without the multi-try wrapper so a missing collection name fails fast.
+    try:
+        available = {c.id for c in cat.get_collections() if "hls" in c.id.lower()}
+    except Exception:
+        available = set()
+    candidates = [c for c in ("hls2-l30", "HLSl30", "nasa-hls-l30") if c in available]
+    if not candidates and available:
+        candidates = sorted(available)[:1]
+    if not candidates:
+        return None
+    for collection in candidates:
+        try:
+            items = cat.search(collections=[collection], bbox=bb_ll,
+                               datetime=f"{t0:%Y-%m-%d}/{t1:%Y-%m-%d}",
+                               query={"eo:cloud_cover": {"lt": 95}}).item_collection()
+        except Exception:
+            continue
+        if len(items) == 0:
+            continue
+        # Band names differ slightly across HLS STAC flavors.
+        asset_names = set(items[0].assets)
+        if "B05" not in asset_names and "nir" in asset_names:
+            bands = ["nir", "swir16", "swir22", "fmask"] if "swir22" in asset_names else ["nir", "swir22", "fmask"]
+            nir_b, swir_b, qa_b = bands[0], ("swir22" if "swir22" in bands else bands[1]), bands[-1]
+        elif "B05" in asset_names and "B07" in asset_names:
+            nir_b, swir_b, qa_b = "B05", "B07", ("Fmask" if "Fmask" in asset_names else "fmask")
+            bands = [nir_b, swir_b, qa_b]
+        else:
+            continue
+        try:
+            ds = P.retry(lambda: odc.stac.load(items, bands=bands, geobox=geobox,
+                                               groupby="solar_day", chunks={},
+                                               resampling={qa_b: "nearest", "*": "bilinear"}).compute())
+        except Exception:
+            continue
+        ds["time"] = pd.DatetimeIndex(ds.time.values).normalize()
+        qa = ds[qa_b].values.astype("uint8")
+        # HLS Fmask: bit0 cloud, bit1 adjacent cloud, bit2 cloud shadow, bit3 snow, bit4 water.
+        cloud = (qa & 0b00111) != 0
+        snow = (qa & 0b01000) != 0
+        water = np.stack([ndi.binary_dilation((qa[i] & 0b10000) != 0, iterations=2) for i in range(qa.shape[0])])
+        nir = ds[nir_b].astype("float32")
+        swir = ds[swir_b].astype("float32")
+        # HLS reflectance is already scaled 0..1 (or 0..10000 integer). Normalize if needed.
+        if float(np.nanpercentile(nir.values[np.isfinite(nir.values)], 90)) > 2.0:
+            nir = nir / 10000.0
+            swir = swir / 10000.0
+        invalid = cloud | snow | water | ~np.isfinite(nir.values) | ~np.isfinite(swir.values)
+        nbr = ((nir - swir) / (nir + swir)).where(~invalid)
+        cloud_frac = cloud.mean(axis=(1, 2))
+        valid_frac = nbr.notnull().mean(("x", "y")).values
+        keep = (cloud_frac < 0.80) & (valid_frac > 0.02)
+        if not np.any(keep):
+            continue
+        nbr = nbr.sel(time=keep)
+        zenith, azimuth = [], []
+        for t in pd.DatetimeIndex(nbr.time.values):
+            match = [it for it in items if pd.Timestamp(it.datetime).tz_localize(None).normalize() == t]
+            if match:
+                zenith.append(90.0 - float(match[0].properties.get("view:sun_elevation",
+                              match[0].properties.get("s2:mean_solar_zenith", 50.0)) or 50.0))
+                azimuth.append(float(match[0].properties.get("view:sun_azimuth",
+                              match[0].properties.get("s2:mean_solar_azimuth", 155.0)) or 155.0))
+            else:
+                zenith.append(40.0)
+                azimuth.append(155.0)
+        nbr.attrs["solar_zenith"] = zenith
+        nbr.attrs["solar_azimuth"] = azimuth
+        nbr.attrs["hls_collection"] = collection
+        return nbr
+    return None
 
 
 def load_tcc(bb_ll, like, epsg):
@@ -245,6 +326,13 @@ def adjust_series(nbr, lab, pool, dem=None, zenith=None, azimuth=None):
 
 
 # ----------------------------------------------------------------------------- control lines
+def _overture_release():
+    """Pinned Overture release, with a short fallback list if that prefix disappears."""
+    return (OVERTURE, "s3://overturemaps-us-west-2/release/2025-11-19.0",
+            "s3://overturemaps-us-west-2/release/2025-10-22.0",
+            "s3://overturemaps-us-west-2/release/2025-09-24.0")
+
+
 def control_line_features(key, bb_ll):
     """Roads, tracks, trails, rail, streams/rivers/canals (incl. water-body edges) and
     power lines from Overture Maps (largely OpenStreetMap-derived), read straight from
@@ -259,28 +347,36 @@ def control_line_features(key, bb_ll):
     con.execute("INSTALL spatial; LOAD spatial; INSTALL httpfs; LOAD httpfs; SET s3_region='us-west-2';")
     w, s, e, n = bb_ll
     box = f"bbox.xmin < {e} AND bbox.xmax > {w} AND bbox.ymin < {n} AND bbox.ymax > {s}"
-    src = lambda theme, typ: (f"read_parquet('{OVERTURE}/theme={theme}/type={typ}/*', "  # noqa: E731
-                              "hive_partitioning=1)")
-    queries = {
-        "transport": f"SELECT class AS kind, ST_AsWKB(geometry) g FROM {src('transportation', 'segment')} WHERE {box}",
-        "water": (f"SELECT subtype AS kind, ST_AsWKB(ST_Boundary(geometry)) g FROM {src('base', 'water')} "
-                  f"WHERE {box} AND ST_GeometryType(geometry) IN ('POLYGON','MULTIPOLYGON') "
-                  f"UNION ALL SELECT subtype, ST_AsWKB(geometry) FROM {src('base', 'water')} "
-                  f"WHERE {box} AND ST_GeometryType(geometry) IN ('LINESTRING','MULTILINESTRING')"),
-        "power": (f"SELECT class AS kind, ST_AsWKB(geometry) g FROM {src('base', 'infrastructure')} "
-                  f"WHERE {box} AND subtype = 'power' AND ST_GeometryType(geometry) IN ('LINESTRING','MULTILINESTRING')"),
-    }
-    frames = []
-    for name, q in queries.items():
-        df = con.execute(q).df()
-        if len(df):
-            frames.append(gpd.GeoDataFrame({"source": name, "kind": df["kind"]},
-                                           geometry=shapely.from_wkb([bytes(b) for b in df["g"]]), crs=4326))
-    gdf = (gpd.GeoDataFrame(pd.concat(frames, ignore_index=True), crs=4326) if frames
-           else gpd.GeoDataFrame({"source": [], "kind": []}, geometry=[], crs=4326))
-    CACHE.mkdir(parents=True, exist_ok=True)
-    gdf.to_file(cache, driver="GeoJSON")
-    return gdf
+    last_err = None
+    for root in _overture_release():
+        src = lambda theme, typ, root=root: (  # noqa: E731
+            f"read_parquet('{root}/theme={theme}/type={typ}/*', hive_partitioning=1)")
+        queries = {
+            "transport": f"SELECT class AS kind, ST_AsWKB(geometry) g FROM {src('transportation', 'segment')} WHERE {box}",
+            "water": (f"SELECT subtype AS kind, ST_AsWKB(ST_Boundary(geometry)) g FROM {src('base', 'water')} "
+                      f"WHERE {box} AND ST_GeometryType(geometry) IN ('POLYGON','MULTIPOLYGON') "
+                      f"UNION ALL SELECT subtype, ST_AsWKB(geometry) FROM {src('base', 'water')} "
+                      f"WHERE {box} AND ST_GeometryType(geometry) IN ('LINESTRING','MULTILINESTRING')"),
+            "power": (f"SELECT class AS kind, ST_AsWKB(geometry) g FROM {src('base', 'infrastructure')} "
+                      f"WHERE {box} AND subtype = 'power' AND ST_GeometryType(geometry) IN "
+                      f"('LINESTRING','MULTILINESTRING')"),
+        }
+        try:
+            frames = []
+            for name, q in queries.items():
+                df = con.execute(q).df()
+                if len(df):
+                    frames.append(gpd.GeoDataFrame({"source": name, "kind": df["kind"]},
+                                                   geometry=shapely.from_wkb([bytes(b) for b in df["g"]]), crs=4326))
+            gdf = (gpd.GeoDataFrame(pd.concat(frames, ignore_index=True), crs=4326) if frames
+                   else gpd.GeoDataFrame({"source": [], "kind": []}, geometry=[], crs=4326))
+            CACHE.mkdir(parents=True, exist_ok=True)
+            gdf.to_file(cache, driver="GeoJSON")
+            return gdf
+        except Exception as e:
+            last_err = e
+            continue
+    raise RuntimeError(f"Overture control lines unavailable ({last_err})")
 
 
 def load_dem(cat, bb_ll, geobox):
@@ -354,7 +450,13 @@ def snap(base, cells, lines, reported_px, exclude=None):
 
 
 def viirs_seed_mask(key, f, like, transform, epsg):
-    """375 m footprints around active-fire VIIRS detections within 1 km of the point on the burn dates."""
+    """Same-day VIIRS footprints near this burn, for confirmation / one-step growth only.
+
+    Detections must fall on the burn's calendar days (not the day before/after window alone),
+    stay within the search radius, pass a mild FRP/confidence filter, and — when other burns
+    in fires.json are nearby — be closer to this point than to those neighbors. VIIRS never
+    seeds a new patch by itself; seed_and_grow only grows from an optical seed into these cells.
+    """
     for d in (OUT / "firms", REF / "firms", ROOT / "data" / "firms"):
         p = d / f"{key}_viirs.csv"
         if p.exists() and p.stat().st_size >= 10:
@@ -365,17 +467,65 @@ def viirs_seed_mask(key, f, like, transform, epsg):
     if df.empty or "acq_date" not in df:
         return None
     dt = pd.to_datetime(df.acq_date)
-    s, e = pd.Timestamp(f["start"]) - pd.Timedelta(days=1), pd.Timestamp(f["end"]) + pd.Timedelta(days=2)
-    df = df[(dt >= s) & (dt <= e)]
+    s, e = pd.Timestamp(f["start"]), pd.Timestamp(f["end"])
+    df = df[(dt >= s) & (dt <= e)].copy()
+    if df.empty:
+        return None
+    if "frp" in df.columns:
+        df = df[pd.to_numeric(df.frp, errors="coerce").fillna(0) >= 0.5]
+    if "confidence" in df.columns:
+        conf = df.confidence.astype(str).str.lower()
+        df = df[~conf.isin(["l", "low"])]
     if df.empty:
         return None
     pts = gpd.GeoDataFrame(df, geometry=gpd.points_from_xy(df.longitude, df.latitude), crs=4326).to_crs(epsg)
     pt = gpd.GeoSeries.from_xy([f["lon"]], [f["lat"]], crs=4326).to_crs(epsg).iloc[0]
-    pts = pts[pts.distance(pt) <= P.POINT_RADIUS_M + 200]
+    r_search = P.search_radius_m(f)
+    pts = pts[pts.distance(pt) <= r_search + 200]
+    if pts.empty:
+        return None
+    # Assign to the nearer burn when neighbors share the landscape.
+    try:
+        others = json.loads((REF / "fires.json").read_text())
+    except Exception:
+        others = {}
+    keep_idx = []
+    for i, g in pts.geometry.items():
+        d0 = g.distance(pt)
+        nearer_elsewhere = False
+        for ok, of in others.items():
+            if ok == key:
+                continue
+            try:
+                o = gpd.GeoSeries.from_xy([of["lon"]], [of["lat"]], crs=4326).to_crs(epsg).iloc[0]
+            except Exception:
+                continue
+            if g.distance(o) + 25 < d0:  # clearly closer to another recorded point
+                nearer_elsewhere = True
+                break
+        if not nearer_elsewhere:
+            keep_idx.append(i)
+    pts = pts.loc[keep_idx]
     if pts.empty:
         return None
     foot = [g.buffer(200) for g in pts.geometry]
     return features.rasterize([(g, 1) for g in foot], out_shape=like.shape, transform=transform, fill=0).astype(bool)
+
+
+def uphill_preference(dem, pt_rc):
+    """0..1 soft preference for growth uphill of the recorded point. Never a seed by itself."""
+    dem = np.asarray(dem, dtype="float64")
+    r0, c0 = pt_rc
+    if not (0 <= r0 < dem.shape[0] and 0 <= c0 < dem.shape[1]):
+        return np.zeros(dem.shape, "float32")
+    z0 = dem[r0, c0]
+    if not np.isfinite(z0):
+        return np.zeros(dem.shape, "float32")
+    dz_dy, dz_dx = np.gradient(ndi.gaussian_filter(dem, 1.0), RES)
+    slope = np.hypot(dz_dx, dz_dy)
+    uphill = np.clip((dem - z0) / 25.0, 0.0, 1.0)  # ~25 m rise -> full preference
+    steep = np.clip(slope / 0.35, 0.0, 1.0)  # ~19° slope
+    return (0.6 * uphill + 0.4 * steep).astype("float32")
 
 
 def _on_grid(da, like):
@@ -495,6 +645,7 @@ def run(key):
     transform = like.rio.write_crs(epsg).rio.transform()
     tm = pd.DatetimeIndex(s2.time.values)
     ls, ls_st = load_landsat(cat, bb_ll, geobox, t0, t1, with_thermal=True)
+    hls = load_hls_l30(cat, bb_ll, geobox, t0, t1)
     dem = load_dem(cat, bb_ll, geobox)
     tcc, tcc_src = load_tcc(bb_ll, like, epsg)
     r_search = P.search_radius_m(f)
@@ -502,9 +653,15 @@ def run(key):
     near_pt = np.hypot(xx - px, yy - py) <= r_search
     log["s2_looks"] = int(len(tm))
     log["landsat_looks"] = 0 if ls is None else int(ls.sizes["time"])
+    log["hls_l30_looks"] = 0 if hls is None else int(hls.sizes["time"])
+    log["hls_collection"] = None if hls is None else hls.attrs.get("hls_collection")
     log["search_radius_m"] = round(r_search, 0)
     log["tcc_source"] = tcc_src
     log["mean_tcc_pct"] = round(float(np.nanmean(tcc[near_pt])), 1) if np.isfinite(tcc[near_pt]).any() else 0.0
+    open_cover = np.isfinite(tcc) & (tcc < OPEN_TCC_MAX)
+    forest_cover = np.isfinite(tcc) & (tcc >= FOREST_TCC_MIN)
+    log["open_cover_pct"] = round(float(100.0 * open_cover[near_pt].mean()), 1) if near_pt.any() else 0.0
+    log["forest_cover_pct"] = round(float(100.0 * forest_cover[near_pt].mean()), 1) if near_pt.any() else 0.0
 
     # ---- round-1 style (Sentinel-2 only, unadjusted, with delayed scorch composite)
     pre1, _ = P.edge_composite(s2.NBR, tm, tm < start, from_end=True)
@@ -516,18 +673,23 @@ def run(key):
     date_ok1 = ((lo1 <= e_day + P.DATE_TOL_DAYS) & (hi1 >= s_day - P.DATE_TOL_DAYS)).fillna(False).values
     z1 = P.robust_z(pre1 - post1)[0].values
 
-    # ---- round-2: merged series, look-alike + topographic illumination adjusted
-    if ls is None:
-        nbr = s2.NBR
-        zen = s2.solar_zenith.values
-        azi = s2.solar_azimuth.values
-    else:
-        ls_xy = ls.assign_coords(x=s2.x, y=s2.y)
-        nbr = xr.concat([s2.NBR, ls_xy], "time")
-        zen = np.concatenate([s2.solar_zenith.values, np.asarray(ls.attrs.get("solar_zenith", [40.0] * ls.sizes["time"]))])
-        azi = np.concatenate([s2.solar_azimuth.values, np.asarray(ls.attrs.get("solar_azimuth", [155.0] * ls.sizes["time"]))])
-        order = np.argsort(nbr.time.values)
-        nbr, zen, azi = nbr.isel(time=order), zen[order], azi[order]
+    # ---- round-2: merged series (Sentinel-2 + Landsat + optional HLS L30), look-alike + topo adjusted
+    parts = [s2.NBR]
+    zen = list(s2.solar_zenith.values)
+    azi = list(s2.solar_azimuth.values)
+    if ls is not None:
+        parts.append(ls.assign_coords(x=s2.x, y=s2.y))
+        zen.extend(ls.attrs.get("solar_zenith", [40.0] * ls.sizes["time"]))
+        azi.extend(ls.attrs.get("solar_azimuth", [155.0] * ls.sizes["time"]))
+    if hls is not None:
+        parts.append(hls.assign_coords(x=s2.x, y=s2.y))
+        zen.extend(hls.attrs.get("solar_zenith", [40.0] * hls.sizes["time"]))
+        azi.extend(hls.attrs.get("solar_azimuth", [155.0] * hls.sizes["time"]))
+    nbr = xr.concat(parts, "time") if len(parts) > 1 else parts[0]
+    order = np.argsort(nbr.time.values)
+    nbr = nbr.isel(time=order)
+    zen = np.asarray(zen, dtype="float64")[order]
+    azi = np.asarray(azi, dtype="float64")[order]
     tm2 = pd.DatetimeIndex(nbr.time.values)
     log["first_clear_after_days_merged"] = int((tm2[tm2 > end][0] - end).days) if (tm2 > end).any() else None
     log["first_clear_after_days_s2"] = int((tm[tm > end][0] - end).days) if (tm > end).any() else None
@@ -551,18 +713,25 @@ def run(key):
     date_ok2 = ((lo2 <= e_day + P.DATE_TOL_DAYS) & (hi2 >= s_day - P.DATE_TOL_DAYS)).fillna(False).values
 
     # ---- Sub-pixel Char fraction change (distinguishes black char from autumn leaf-off / grass curing)
+    # Pre-fire char: median of latest looks. Post-fire char: darkest persistent look (not a mean).
     adj_char = adjust_series(s2.CHAR, lab, pool, dem=dem,
                              zenith=s2.solar_zenith.values, azimuth=s2.solar_azimuth.values)
     pre_char, _ = P.edge_composite(adj_char, tm, tm < start, from_end=True)
-    post_char, _ = P.edge_composite(adj_char, tm, tm > end)
+    post_char, _ = P.persistent_extremum(adj_char, tm, tm > end, how="max", n_keep=2)
     dchar = (post_char - pre_char).values
-    z_char = P.robust_z(post_char - pre_char)[0].values
+    z_char = P.robust_z(xr.DataArray(dchar, dims=("y", "x"), coords={"y": s2.y, "x": s2.x}), mask=pool)[0].values
     # Senescence / leaf-off veto: if Red and SWIR1 both brightened while Char did not rise, it is leaf/grass curing, not char
     pre_b04 = P.edge_composite(s2.B04, tm, tm < start, from_end=True)[0].values
-    post_b04 = P.edge_composite(s2.B04, tm, tm > end)[0].values
+    post_b04_dark, _ = P.persistent_extremum(s2.B04, tm, tm > end, how="min", n_keep=2)
+    post_b04 = post_b04_dark.values
     pre_b8a = P.edge_composite(s2.B8A, tm, tm < start, from_end=True)[0].values
-    post_b8a = P.edge_composite(s2.B8A, tm, tm > end)[0].values
-    senescence_only = (post_b04 > pre_b04 + 0.015) & (post_b8a >= pre_b8a - 0.01) & (np.nan_to_num(dchar) <= 0.01)
+    post_b8a_dark, _ = P.persistent_extremum(s2.B8A, tm, tm > end, how="min", n_keep=2)
+    post_b8a = post_b8a_dark.values
+    # Brightening relative to pre-fire medians still marks curing when char did not rise.
+    post_b04_med = P.edge_composite(s2.B04, tm, tm > end)[0].values
+    post_b8a_med = P.edge_composite(s2.B8A, tm, tm > end)[0].values
+    senescence_only = ((post_b04_med > pre_b04 + 0.015) & (post_b8a_med >= pre_b8a - 0.01)
+                       & (np.nan_to_num(dchar) <= 0.01))
 
     # ---- Landsat thermal anomaly (post-burn surface warming relative to look-alike controls)
     dt_thermal = np.full(like.shape, np.nan, dtype="float32")
@@ -599,19 +768,28 @@ def run(key):
     log["excluded_ha"] = round(float(exclude.sum() * RES * RES / 1e4), 1)
     log["water_occurrence"] = "jrc-gsw" if water_occ is not None else "pre-fire NDVI and MNDWI only"
 
-    # ---- rules without snapping (size-scaled search radius + stand-affinity seed-and-grow + VIIRS seeds)
+    # ---- rules without snapping (cover-stratified seed-and-grow; VIIRS is confirmation only)
     inv = ~transform
     col, row = inv * (px, py)
     pt_rc, rad = (int(row), int(col)), r_search / RES
     vmask = viirs_seed_mask(key, f, like, transform, epsg)
+    log["viirs_seed_pixels"] = int(vmask.sum()) if vmask is not None else 0
+    slope_pref = uphill_preference(dem, pt_rc)
     core_seeds = (z2_comb >= 1.5) & date_ok2 & (dnbr_eff.values >= 0.08) & ~exclude
+    # Open cover cores also need char rise so curing meadows do not seed alone.
+    core_seeds &= (~open_cover) | (np.nan_to_num(dchar) >= 0.01)
     aff = stand_affinity(emb_unit, dist, near_pt, core_seeds=core_seeds)
-    raw1 = P.seed_and_grow(z1, dnbr1, date_ok1, viirs_mask=vmask) & near_pt & ~exclude
+    raw1 = P.seed_and_grow(z1, dnbr1, date_ok1, viirs_mask=vmask,
+                           open_cover=open_cover, forest_cover=forest_cover) & near_pt & ~exclude
     raw2 = P.seed_and_grow(z2_comb, dnbr_eff.values, date_ok2, viirs_mask=vmask,
-                           stand_aff=aff, stand_edges=emb_edges, dchar=dchar) & near_pt & ~exclude
+                           stand_aff=aff, stand_edges=emb_edges, dchar=dchar,
+                           open_cover=open_cover, forest_cover=forest_cover,
+                           slope_pref=slope_pref) & near_pt & ~exclude
     # Unburned / very low (dNBR < 0.10) stays out of the perimeter. Hole-fill cannot put it back.
+    # Open cover also needs char confirmation at the outline stage.
     raw1 &= P.above_outline(dnbr1)
     raw2 &= P.above_outline(dnbr_eff.values)
+    raw2 &= (~open_cover) | (np.nan_to_num(dchar) >= 0.008)
 
     ea_mask, ea_dnbr, ea_note = extended_assessment(
         cat, f, epsg, bb_ll, like, start, pool, lab, exclude, near_pt, pt_rc, r_search,
@@ -657,6 +835,17 @@ def finish(key, f, ds, log, epsg, bb_ll, transform, rules):
     """Control lines + snapping, then write polygons, layers and log."""
     out = OUT / key
     cells, lines = control_lines_and_snap(key, f, ds, log, epsg, bb_ll, transform, rules)
+    # Drop pieces on the far side of a road/trail unless they hold their own strong core.
+    px, py = log["point_xy"]
+    inv = ~transform
+    col, row = inv * (px, py)
+    pt_rc = (int(row), int(col))
+    core = (np.nan_to_num(ds["z_adj"].values, nan=-9) >= 1.5) & (ds["date_ok_adj"].values.astype(bool))
+    if "exclude" in ds:
+        core &= ~ds["exclude"].values.astype(bool)
+    for name in ("v1", "v2", "v1_snap", "v2_snap"):
+        if name in rules:
+            rules[name] = P.drop_patches_across_lines(rules[name], lines, core, pt_rc)
     polys = [P.to_polygons(m, transform, epsg, k) for k, m in rules.items()]
     polys = gpd.GeoDataFrame(pd.concat(polys, ignore_index=True), crs=epsg)
     polys["ha"] = polys.area / 1e4
@@ -674,7 +863,8 @@ def finish(key, f, ds, log, epsg, bb_ll, transform, rules):
     tmp.replace(out / "layers.nc")
     (out / "run_log.json").write_text(json.dumps(log, indent=2, default=str))
     print(key, json.dumps(log["mapped_ha"]), log.get("control_line_features", log.get("control_line_error")),
-          log["candidate_units"], log.get("s2_looks"), log.get("landsat_looks"), flush=True)
+          log["candidate_units"], log.get("s2_looks"), log.get("landsat_looks"),
+          log.get("hls_l30_looks"), flush=True)
 
 
 def relines(key):
