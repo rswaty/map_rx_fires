@@ -1,7 +1,6 @@
-lat, lon,date,acres,"site, unit"
-44.037811,-89.770726,10/11/2026,104.05,"Central Sands, Preston North Charlie"
-44.032381,-89773936,10/12/2026,118.52,"Central Sands, Preston North Bravo"
-43.38761,-89.830284,11/10/2026,77.04,"Baraboo Hills, Baxter's Hollow South Flats"
-43.366301,-89.939349,4/22/2026,63.32,"Baraboo Hills, Hemlock North (pt 1)"
-43.36889,-89.936939,4/21/2026,46.23,"Baraboo Hills, Hemlock North (pt 2)"
-42.998319,-89.920829,4/19/2026,32.63,"Military Ridge Prairie, Thomas Pasture"
+id,site,unit,lat,lon,date,acres
+central_sands_charlie,Central Sands,Preston North Charlie,44.037811,-89.770726,2026-10-11,104.05
+central_sands_bravo,Central Sands,Preston North Bravo,44.032381,-89.773936,2026-10-12,118.52
+baxters_hollow_south_flats,Baraboo Hills,Baxter's Hollow South Flats,43.38761,-89.830284,2026-11-10,77.04
+hemlock_north_1,Baraboo Hills,Hemlock North (pt 1),43.366301,-89.939349,2026-04-22,63.32
+hemlock_north_2,Baraboo Hills,Hemlock North (pt 2),43.36889,-89.936939,2026-04-21,46.23
